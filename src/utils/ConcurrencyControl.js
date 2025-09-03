@@ -1,5 +1,6 @@
-const { sequelize } = require('../config/database');
-const { logger } = require('../config/database');
+const { sequelize } = require("../config/database");
+const { logger } = require("../config/database");
+const { Sequelize } = require("sequelize");
 
 class ConcurrencyControl {
   /**
@@ -9,37 +10,37 @@ class ConcurrencyControl {
     const maxRetries = options.maxRetries || 3;
     const baseDelay = options.baseDelay || 100;
     const maxDelay = options.maxDelay || 1000;
-    
+
     let lastError;
-    
+
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         return await operation();
       } catch (error) {
         lastError = error;
-        
+
         // Check if error is retryable
         if (!this.isRetryableError(error) || attempt === maxRetries) {
           throw error;
         }
-        
+
         // Calculate delay with exponential backoff and jitter
         const delay = Math.min(
           baseDelay * Math.pow(2, attempt - 1) + Math.random() * 100,
           maxDelay
         );
-        
-        logger.warn('Retrying operation due to concurrency error', {
+
+        logger.warn("Retrying operation due to concurrency error", {
           attempt,
           maxRetries,
           delay,
-          error: error.message
+          error: error.message,
         });
-        
+
         await this.sleep(delay);
       }
     }
-    
+
     throw lastError;
   }
 
@@ -56,10 +57,10 @@ class ConcurrencyControl {
       /connection lost/i,
       /ECONNRESET/i,
       /SequelizeOptimisticLockError/i,
-      /SequelizeTimeoutError/i
+      /SequelizeTimeoutError/i,
     ];
-    
-    return retryablePatterns.some(pattern => pattern.test(error.message));
+
+    return retryablePatterns.some((pattern) => pattern.test(error.message));
   }
 
   /**
@@ -68,47 +69,55 @@ class ConcurrencyControl {
   static async acquireLock(lockName, timeout = 30000) {
     const lockId = `lock_${lockName}_${Date.now()}_${Math.random()}`;
     const expiresAt = new Date(Date.now() + timeout);
-    
+
     try {
       // Try to acquire lock
-      const [result] = await sequelize.query(`
+      const [result] = await sequelize.query(
+        `
         INSERT INTO distributed_locks (lock_name, lock_id, expires_at, created_at)
         VALUES (:lockName, :lockId, :expiresAt, NOW())
         ON CONFLICT (lock_name) DO NOTHING
         RETURNING lock_id
-      `, {
-        replacements: { lockName, lockId, expiresAt },
-        type: sequelize.QueryTypes.SELECT
-      });
-      
+      `,
+        {
+          replacements: { lockName, lockId, expiresAt },
+          type: sequelize.QueryTypes.SELECT,
+        }
+      );
+
       if (result && result.lock_id === lockId) {
-        logger.debug('Lock acquired', { lockName, lockId });
+        logger.debug("Lock acquired", { lockName, lockId });
         return lockId;
       }
-      
+
       // Lock already exists, check if expired
       await this.cleanupExpiredLocks();
-      
+
       // Try again after cleanup
-      const [retryResult] = await sequelize.query(`
+      const [retryResult] = await sequelize.query(
+        `
         INSERT INTO distributed_locks (lock_name, lock_id, expires_at, created_at)
         VALUES (:lockName, :lockId, :expiresAt, NOW())
         ON CONFLICT (lock_name) DO NOTHING
         RETURNING lock_id
-      `, {
-        replacements: { lockName, lockId, expiresAt },
-        type: sequelize.QueryTypes.SELECT
-      });
-      
+      `,
+        {
+          replacements: { lockName, lockId, expiresAt },
+          type: sequelize.QueryTypes.SELECT,
+        }
+      );
+
       if (retryResult && retryResult.lock_id === lockId) {
-        logger.debug('Lock acquired after cleanup', { lockName, lockId });
+        logger.debug("Lock acquired after cleanup", { lockName, lockId });
         return lockId;
       }
-      
+
       throw new Error(`Failed to acquire lock: ${lockName}`);
-      
     } catch (error) {
-      logger.error('Lock acquisition failed', { lockName, error: error.message });
+      logger.error("Lock acquisition failed", {
+        lockName,
+        error: error.message,
+      });
       throw error;
     }
   }
@@ -118,25 +127,31 @@ class ConcurrencyControl {
    */
   static async releaseLock(lockName, lockId) {
     try {
-      const [result] = await sequelize.query(`
+      const [result] = await sequelize.query(
+        `
         DELETE FROM distributed_locks 
         WHERE lock_name = :lockName AND lock_id = :lockId
         RETURNING lock_id
-      `, {
-        replacements: { lockName, lockId },
-        type: sequelize.QueryTypes.SELECT
-      });
-      
+      `,
+        {
+          replacements: { lockName, lockId },
+          type: sequelize.QueryTypes.SELECT,
+        }
+      );
+
       if (result && result.lock_id === lockId) {
-        logger.debug('Lock released', { lockName, lockId });
+        logger.debug("Lock released", { lockName, lockId });
         return true;
       }
-      
-      logger.warn('Lock not found or already released', { lockName, lockId });
+
+      logger.warn("Lock not found or already released", { lockName, lockId });
       return false;
-      
     } catch (error) {
-      logger.error('Lock release failed', { lockName, lockId, error: error.message });
+      logger.error("Lock release failed", {
+        lockName,
+        lockId,
+        error: error.message,
+      });
       throw error;
     }
   }
@@ -146,7 +161,7 @@ class ConcurrencyControl {
    */
   static async withLock(lockName, operation, timeout = 30000) {
     let lockId = null;
-    
+
     try {
       lockId = await this.acquireLock(lockName, timeout);
       return await operation();
@@ -162,22 +177,24 @@ class ConcurrencyControl {
    */
   static async cleanupExpiredLocks() {
     try {
-      const [results] = await sequelize.query(`
+      const [results] = await sequelize.query(
+        `
         DELETE FROM distributed_locks 
         WHERE expires_at < NOW()
         RETURNING lock_name
-      `, {
-        type: sequelize.QueryTypes.SELECT
-      });
-      
+      `,
+        {
+          type: sequelize.QueryTypes.SELECT,
+        }
+      );
+
       if (results.length > 0) {
-        logger.info('Cleaned up expired locks', { count: results.length });
+        logger.info("Cleaned up expired locks", { count: results.length });
       }
-      
+
       return results.length;
-      
     } catch (error) {
-      logger.error('Lock cleanup failed', { error: error.message });
+      logger.error("Lock cleanup failed", { error: error.message });
       return 0;
     }
   }
@@ -186,49 +203,53 @@ class ConcurrencyControl {
    * Optimistic locking helper
    */
   static async updateWithOptimisticLock(model, id, updates, maxRetries = 3) {
-    return await this.withRetry(async () => {
-      const transaction = await sequelize.transaction({
-        isolationLevel: sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED
-      });
-
-      try {
-        const instance = await model.findByPk(id, {
-          transaction,
-          lock: transaction.LOCK.UPDATE
+    return await this.withRetry(
+      async () => {
+        const transaction = await sequelize.transaction({
+          isolationLevel: Sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED,
         });
 
-        if (!instance) {
-          throw new Error('Record not found');
+        try {
+          const instance = await model.findByPk(id, {
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+          });
+
+          if (!instance) {
+            throw new Error("Record not found");
+          }
+
+          const currentVersion = instance.version || 0;
+          const updateData = {
+            ...updates,
+            version: currentVersion + 1,
+          };
+
+          const [affectedRows] = await model.update(updateData, {
+            where: {
+              id: id,
+              version: currentVersion,
+            },
+            transaction,
+          });
+
+          if (affectedRows === 0) {
+            throw new Error(
+              "Optimistic lock failed: Record was modified by another process"
+            );
+          }
+
+          await transaction.commit();
+
+          // Return updated instance
+          return await model.findByPk(id);
+        } catch (error) {
+          await transaction.rollback();
+          throw error;
         }
-
-        const currentVersion = instance.version || 0;
-        const updateData = {
-          ...updates,
-          version: currentVersion + 1
-        };
-
-        const [affectedRows] = await model.update(updateData, {
-          where: {
-            id: id,
-            version: currentVersion
-          },
-          transaction
-        });
-
-        if (affectedRows === 0) {
-          throw new Error('Optimistic lock failed: Record was modified by another process');
-        }
-
-        await transaction.commit();
-        
-        // Return updated instance
-        return await model.findByPk(id);
-
-      } catch (error) {
-        await transaction.rollback();
-        throw error;
-      }
-    }, { maxRetries });
+      },
+      { maxRetries }
+    );
   }
 
   /**
@@ -243,13 +264,13 @@ class ConcurrencyControl {
     // Process items in batches
     for (let i = 0; i < items.length; i += batchSize) {
       const batch = items.slice(i, i + batchSize);
-      
+
       // Limit concurrency within batch
       const semaphore = new Semaphore(maxConcurrency);
-      
+
       const batchPromises = batch.map(async (item, index) => {
         await semaphore.acquire();
-        
+
         try {
           const result = await this.withRetry(() => processor(item, i + index));
           results.push({ index: i + index, result });
@@ -270,7 +291,7 @@ class ConcurrencyControl {
    * Sleep utility
    */
   static sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
 

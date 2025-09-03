@@ -1,64 +1,72 @@
-const { sequelize } = require('../config/database');
-const { Product, InventoryTransaction, Category } = require('../models');
-const { v4: uuidv4 } = require('uuid');
-const { logger } = require('../config/database');
+const { sequelize } = require("../config/database");
+const { Product, InventoryTransaction, Category } = require("../models");
+const { v4: uuidv4 } = require("uuid");
+const { logger } = require("../config/database");
+const { Sequelize } = require("sequelize");
 
 class InventoryService {
   /**
    * Update product inventory with transaction support and optimistic locking
    */
-  static async updateInventory(productId, quantity, transactionType, options = {}) {
+  static async updateInventory(
+    productId,
+    quantity,
+    transactionType,
+    options = {}
+  ) {
     const transaction = await sequelize.transaction({
-      isolationLevel: sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED
+      isolationLevel: Sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED,
     });
 
     try {
       // Lock the product row for update to prevent race conditions
       const product = await Product.findByPk(productId, {
         transaction,
-        lock: transaction.LOCK.UPDATE
+        lock: transaction.LOCK.UPDATE,
       });
 
       if (!product) {
-        throw new Error('Product not found');
+        throw new Error("Product not found");
       }
 
       // Create inventory transaction with automatic quantity calculations
-      const inventoryTransaction = await InventoryTransaction.createTransaction({
-        productId,
-        transactionType,
-        quantity,
-        unitCost: options.unitCost,
-        reference: options.reference,
-        notes: options.notes,
-        userId: options.userId,
-        batchId: options.batchId
-      }, transaction);
+      const inventoryTransaction = await InventoryTransaction.createTransaction(
+        {
+          productId,
+          transactionType,
+          quantity,
+          unitCost: options.unitCost,
+          reference: options.reference,
+          notes: options.notes,
+          userId: options.userId,
+          batchId: options.batchId,
+        },
+        transaction
+      );
 
       await transaction.commit();
 
-      logger.info('Inventory updated successfully', {
+      logger.info("Inventory updated successfully", {
         productId,
         transactionType,
         quantity,
-        transactionId: inventoryTransaction.id
+        transactionId: inventoryTransaction.id,
       });
 
       return {
         success: true,
         transaction: inventoryTransaction,
         product: await Product.findByPk(productId, {
-          include: [{ model: Category, as: 'category' }]
-        })
+          include: [{ model: Category, as: "category" }],
+        }),
       };
-
     } catch (error) {
       await transaction.rollback();
-      logger.error('Inventory update failed', {
+      logger.error("Inventory update failed", {
         productId,
         transactionType,
         quantity,
-        error: error.message
+        error: error.message,
       });
       throw error;
     }
@@ -70,7 +78,7 @@ class InventoryService {
   static async batchUpdateInventory(updates, options = {}) {
     const batchId = options.batchId || uuidv4();
     const transaction = await sequelize.transaction({
-      isolationLevel: sequelize.Transaction.ISOLATION_LEVELS.SERIALIZABLE
+      isolationLevel: Sequelize.Transaction.ISOLATION_LEVELS.SERIALIZABLE,
     });
 
     const results = [];
@@ -78,54 +86,60 @@ class InventoryService {
 
     try {
       // Sort updates by productId to prevent deadlocks
-      const sortedUpdates = updates.sort((a, b) => a.productId.localeCompare(b.productId));
+      const sortedUpdates = updates.sort((a, b) =>
+        a.productId.localeCompare(b.productId)
+      );
 
       for (const update of sortedUpdates) {
         try {
-          const inventoryTransaction = await InventoryTransaction.createTransaction({
-            ...update,
-            batchId,
-            userId: options.userId
-          }, transaction);
+          const inventoryTransaction =
+            await InventoryTransaction.createTransaction(
+              {
+                ...update,
+                batchId,
+                userId: options.userId,
+              },
+              transaction
+            );
 
           results.push({
             productId: update.productId,
             success: true,
-            transactionId: inventoryTransaction.id
+            transactionId: inventoryTransaction.id,
           });
-
         } catch (error) {
           errors.push({
             productId: update.productId,
-            error: error.message
+            error: error.message,
           });
         }
       }
 
       if (errors.length > 0 && options.failOnAnyError !== false) {
-        throw new Error(`Batch update failed for ${errors.length} products: ${errors.map(e => e.error).join(', ')}`);
+        throw new Error(
+          `Batch update failed for ${errors.length} products: ${errors.map((e) => e.error).join(", ")}`
+        );
       }
 
       await transaction.commit();
 
-      logger.info('Batch inventory update completed', {
+      logger.info("Batch inventory update completed", {
         batchId,
         successCount: results.length,
-        errorCount: errors.length
+        errorCount: errors.length,
       });
 
       return {
         success: true,
         batchId,
         results,
-        errors
+        errors,
       };
-
     } catch (error) {
       await transaction.rollback();
-      logger.error('Batch inventory update failed', {
+      logger.error("Batch inventory update failed", {
         batchId,
-        error: error.message
+        error: error.message,
       });
       throw error;
     }
@@ -137,18 +151,20 @@ class InventoryService {
   static async reserveInventory(reservations, options = {}) {
     const batchId = options.batchId || uuidv4();
     const transaction = await sequelize.transaction({
-      isolationLevel: sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED
+      isolationLevel: Sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED,
     });
 
     try {
       // Sort by productId to prevent deadlocks
-      const sortedReservations = reservations.sort((a, b) => a.productId.localeCompare(b.productId));
+      const sortedReservations = reservations.sort((a, b) =>
+        a.productId.localeCompare(b.productId)
+      );
       const results = [];
 
       for (const reservation of sortedReservations) {
         const product = await Product.findByPk(reservation.productId, {
           transaction,
-          lock: transaction.LOCK.UPDATE
+          lock: transaction.LOCK.UPDATE,
         });
 
         if (!product) {
@@ -157,44 +173,49 @@ class InventoryService {
 
         const availableQuantity = product.quantity - product.reservedQuantity;
         if (availableQuantity < reservation.quantity) {
-          throw new Error(`Insufficient inventory for product ${product.sku}. Available: ${availableQuantity}, Requested: ${reservation.quantity}`);
+          throw new Error(
+            `Insufficient inventory for product ${product.sku}. Available: ${availableQuantity}, Requested: ${reservation.quantity}`
+          );
         }
 
-        const inventoryTransaction = await InventoryTransaction.createTransaction({
-          productId: reservation.productId,
-          transactionType: 'RESERVED',
-          quantity: reservation.quantity,
-          reference: reservation.reference,
-          notes: reservation.notes,
-          userId: options.userId,
-          batchId
-        }, transaction);
+        const inventoryTransaction =
+          await InventoryTransaction.createTransaction(
+            {
+              productId: reservation.productId,
+              transactionType: "RESERVED",
+              quantity: reservation.quantity,
+              reference: reservation.reference,
+              notes: reservation.notes,
+              userId: options.userId,
+              batchId,
+            },
+            transaction
+          );
 
         results.push({
           productId: reservation.productId,
           quantity: reservation.quantity,
-          transactionId: inventoryTransaction.id
+          transactionId: inventoryTransaction.id,
         });
       }
 
       await transaction.commit();
 
-      logger.info('Inventory reserved successfully', {
+      logger.info("Inventory reserved successfully", {
         batchId,
-        reservationCount: results.length
+        reservationCount: results.length,
       });
 
       return {
         success: true,
         batchId,
-        reservations: results
+        reservations: results,
       };
-
     } catch (error) {
       await transaction.rollback();
-      logger.error('Inventory reservation failed', {
+      logger.error("Inventory reservation failed", {
         batchId,
-        error: error.message
+        error: error.message,
       });
       throw error;
     }
@@ -205,7 +226,7 @@ class InventoryService {
    */
   static async releaseReservation(batchId, options = {}) {
     const transaction = await sequelize.transaction({
-      isolationLevel: sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED
+      isolationLevel: Sequelize.Transaction.ISOLATION_LEVELS.READ_COMMITTED,
     });
 
     try {
@@ -213,52 +234,54 @@ class InventoryService {
       const reservedTransactions = await InventoryTransaction.findAll({
         where: {
           batchId,
-          transactionType: 'RESERVED'
+          transactionType: "RESERVED",
         },
-        transaction
+        transaction,
       });
 
       if (reservedTransactions.length === 0) {
-        throw new Error('No reserved inventory found for this batch');
+        throw new Error("No reserved inventory found for this batch");
       }
 
       const results = [];
 
       for (const reservedTransaction of reservedTransactions) {
-        const releaseTransaction = await InventoryTransaction.createTransaction({
-          productId: reservedTransaction.productId,
-          transactionType: 'RELEASED',
-          quantity: Math.abs(reservedTransaction.quantity),
-          reference: options.reference || `Release for batch ${batchId}`,
-          notes: options.notes,
-          userId: options.userId,
-          batchId: uuidv4() // New batch for releases
-        }, transaction);
+        const releaseTransaction = await InventoryTransaction.createTransaction(
+          {
+            productId: reservedTransaction.productId,
+            transactionType: "RELEASED",
+            quantity: Math.abs(reservedTransaction.quantity),
+            reference: options.reference || `Release for batch ${batchId}`,
+            notes: options.notes,
+            userId: options.userId,
+            batchId: uuidv4(), // New batch for releases
+          },
+          transaction
+        );
 
         results.push({
           productId: reservedTransaction.productId,
           quantity: Math.abs(reservedTransaction.quantity),
-          transactionId: releaseTransaction.id
+          transactionId: releaseTransaction.id,
         });
       }
 
       await transaction.commit();
 
-      logger.info('Inventory reservation released', {
+      logger.info("Inventory reservation released", {
         originalBatchId: batchId,
-        releaseCount: results.length
+        releaseCount: results.length,
       });
 
       return {
         success: true,
-        releases: results
+        releases: results,
       };
-
     } catch (error) {
       await transaction.rollback();
-      logger.error('Inventory release failed', {
+      logger.error("Inventory release failed", {
         batchId,
-        error: error.message
+        error: error.message,
       });
       throw error;
     }
@@ -279,17 +302,19 @@ class InventoryService {
 
       const products = await Product.findAll({
         where: whereClause,
-        include: [{
-          model: Category,
-          as: 'category',
-          attributes: ['id', 'name']
-        }],
-        order: [['name', 'ASC']],
+        include: [
+          {
+            model: Category,
+            as: "category",
+            attributes: ["id", "name"],
+          },
+        ],
+        order: [["name", "ASC"]],
         limit: options.limit,
-        offset: options.offset
+        offset: options.offset,
       });
 
-      const inventory = products.map(product => ({
+      const inventory = products.map((product) => ({
         id: product.id,
         sku: product.sku,
         name: product.name,
@@ -302,24 +327,26 @@ class InventoryService {
         isLowStock: product.isLowStock(),
         isOutOfStock: product.isOutOfStock(),
         inventoryValue: product.getInventoryValue(),
-        status: product.isOutOfStock() ? 'OUT_OF_STOCK' : 
-                product.isLowStock() ? 'LOW_STOCK' : 'IN_STOCK'
+        status: product.isOutOfStock()
+          ? "OUT_OF_STOCK"
+          : product.isLowStock()
+            ? "LOW_STOCK"
+            : "IN_STOCK",
       }));
 
       const summary = {
         totalProducts: inventory.length,
-        lowStockCount: inventory.filter(p => p.isLowStock).length,
-        outOfStockCount: inventory.filter(p => p.isOutOfStock).length,
-        totalValue: inventory.reduce((sum, p) => sum + p.inventoryValue, 0)
+        lowStockCount: inventory.filter((p) => p.isLowStock).length,
+        outOfStockCount: inventory.filter((p) => p.isOutOfStock).length,
+        totalValue: inventory.reduce((sum, p) => sum + p.inventoryValue, 0),
       };
 
       return {
         inventory,
-        summary
+        summary,
       };
-
     } catch (error) {
-      logger.error('Failed to get inventory status', { error: error.message });
+      logger.error("Failed to get inventory status", { error: error.message });
       throw error;
     }
   }
@@ -327,25 +354,29 @@ class InventoryService {
   /**
    * Simulate concurrent updates for testing race conditions
    */
-  static async simulateConcurrentUpdates(productId, updateCount = 1000, options = {}) {
+  static async simulateConcurrentUpdates(
+    productId,
+    updateCount = 1000,
+    options = {}
+  ) {
     const startTime = Date.now();
     const promises = [];
     const results = {
       successful: 0,
       failed: 0,
-      errors: []
+      errors: [],
     };
 
-    logger.info('Starting concurrent update simulation', {
+    logger.info("Starting concurrent update simulation", {
       productId,
       updateCount,
-      concurrency: options.concurrency || 10
+      concurrency: options.concurrency || 10,
     });
 
     // Create batches to control concurrency
     const batchSize = options.concurrency || 10;
     const batches = [];
-    
+
     for (let i = 0; i < updateCount; i += batchSize) {
       const batch = [];
       for (let j = i; j < Math.min(i + batchSize, updateCount); j++) {
@@ -359,20 +390,20 @@ class InventoryService {
       const batchPromises = batch.map(async (index) => {
         try {
           const quantity = Math.floor(Math.random() * 10) + 1;
-          const transactionType = Math.random() > 0.5 ? 'IN' : 'OUT';
-          
+          const transactionType = Math.random() > 0.5 ? "IN" : "OUT";
+
           await this.updateInventory(productId, quantity, transactionType, {
             reference: `Concurrent-Test-${index}`,
             notes: `Concurrent update test #${index}`,
-            userId: `test-user-${index % 10}`
+            userId: `test-user-${index % 10}`,
           });
-          
+
           results.successful++;
         } catch (error) {
           results.failed++;
           results.errors.push({
             index,
-            error: error.message
+            error: error.message,
           });
         }
       });
@@ -383,18 +414,18 @@ class InventoryService {
     const endTime = Date.now();
     const duration = endTime - startTime;
 
-    logger.info('Concurrent update simulation completed', {
+    logger.info("Concurrent update simulation completed", {
       productId,
       duration: `${duration}ms`,
       successful: results.successful,
       failed: results.failed,
-      throughput: `${(results.successful / (duration / 1000)).toFixed(2)} updates/sec`
+      throughput: `${(results.successful / (duration / 1000)).toFixed(2)} updates/sec`,
     });
 
     return {
       ...results,
       duration,
-      throughput: results.successful / (duration / 1000)
+      throughput: results.successful / (duration / 1000),
     };
   }
 }
